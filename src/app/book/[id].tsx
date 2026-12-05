@@ -1,4 +1,4 @@
-import { useCallback, useState } from 'react';
+import { useCallback, useRef, useState } from 'react';
 import { ActivityIndicator, Alert, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { router, useFocusEffect, useLocalSearchParams } from 'expo-router';
 import { SafeAreaView } from 'react-native-safe-area-context';
@@ -9,6 +9,7 @@ import { getReaderTheme } from '@/constants/reader-themes';
 import { ThemeSceneHeader } from '@/components/theme-scene-header';
 import { formatRatingValue, RatingStars } from '@/components/rating-stars';
 import { useReaderProfile } from '@/providers/reader-profile';
+import { parsePageCount } from '@/db/reading-rules';
 
 export default function BookNotesScreen() {
   const database = useSQLiteContext();
@@ -21,6 +22,7 @@ export default function BookNotesScreen() {
   const [noteText, setNoteText] = useState('');
   const [pageNumber, setPageNumber] = useState('');
   const [saving, setSaving] = useState(false);
+  const advancing = useRef(false);
   const [editingNoteId, setEditingNoteId] = useState<number | null>(null);
   const theme = getReaderTheme(profile?.theme_key);
 
@@ -38,12 +40,12 @@ export default function BookNotesScreen() {
 
   async function handleSave() {
     const trimmedText = noteText.trim();
-    const page = pageNumber.trim() ? Number.parseInt(pageNumber, 10) : null;
+    const page = parsePageCount(pageNumber);
     if (!trimmedText) {
       Alert.alert('Escreva uma anotação', 'Adicione um pensamento ou comentário antes de salvar.');
       return;
     }
-    if (pageNumber.trim() && (!Number.isInteger(page) || (page as number) < 1 || (book && (page as number) > book.total_pages))) {
+    if (pageNumber.trim() && (page === null || page < 1 || (book && page > book.total_pages))) {
       Alert.alert('Confira a página', `Informe um número entre 1 e ${book?.total_pages ?? 'o total de páginas do livro'}.`);
       return;
     }
@@ -64,17 +66,24 @@ export default function BookNotesScreen() {
 
   function confirmDeleteBook() {
     if (!book) return;
-    Alert.alert('Remover livro?', `“${book.title}” será retirado da biblioteca.`, [
+    Alert.alert('Remover livro?', `“${book.title}” será retirado da biblioteca. Suas anotações, vínculos com estantes e páginas do histórico de leitura também serão apagados.`, [
       { text: 'Cancelar', style: 'cancel' },
       { text: 'Remover', style: 'destructive', onPress: async () => { await deleteBook(database, book.id); router.back(); } },
     ]);
   }
 
   async function handleAdvancePage() {
-    if (!book) return;
-    if (book.status === 'quero_ler') await startBook(database, book.id);
-    else await advancePage(database, book);
-    await loadData();
+    if (!book || advancing.current) return;
+    advancing.current = true;
+    try {
+      if (book.status === 'quero_ler') await startBook(database, book.id);
+      else await advancePage(database, book.id);
+      await loadData();
+    } catch (error) {
+      Alert.alert('Não foi possível registrar a leitura', error instanceof Error ? error.message : 'Tente novamente.');
+    } finally {
+      advancing.current = false;
+    }
   }
 
   async function handleRatingChange(rating: number | null) {
@@ -115,7 +124,8 @@ export default function BookNotesScreen() {
         <Pressable onPress={() => router.back()}><Text style={[styles.back, { color: theme.accent }]}>‹ Voltar à estante</Text></Pressable>
         <ThemeSceneHeader
           themeKey={profile.theme_key}
-          eyebrow={`CADERNO DE LEITURA ${theme.symbol}`}
+          eyebrow="CADERNO DE LEITURA"
+          showThemeIcon
           title={book?.title ?? 'Livro não encontrado'}
           subtitle={book?.author ?? 'Acompanhe o progresso e as anotações desta leitura.'}
           minHeight={185}

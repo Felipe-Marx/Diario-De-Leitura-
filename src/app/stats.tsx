@@ -1,20 +1,25 @@
-import { memo, useCallback, useMemo, useState } from 'react';
+import { memo, useCallback, useMemo, useRef, useState } from 'react';
 import { ActivityIndicator, FlatList, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { router, useFocusEffect } from 'expo-router';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useSQLiteContext } from 'expo-sqlite';
 
 import { getCompletedBookCountByYear, getReadingActivityByYear, type ReadingActivity } from '@/db/books';
+import { localDateKey } from '@/db/reading-rules';
 import { getReaderTheme } from '@/constants/reader-themes';
 import { ThemeSceneHeader } from '@/components/theme-scene-header';
 import { useReaderProfile } from '@/providers/reader-profile';
 
-const today = new Date();
-const todayIso = toIsoDate(today);
+const weekColumnWidth = 15;
+const weekColumnGap = 2;
+const weekColumnStep = weekColumnWidth + weekColumnGap;
+type HeatmapWeek = { days: (string | null)[]; monthLabel: string };
 
 export default function StatisticsScreen() {
   const database = useSQLiteContext();
-  const [year, setYear] = useState(today.getFullYear());
+  const currentYear = new Date().getFullYear();
+  const todayIso = localDateKey();
+  const [year, setYear] = useState(currentYear);
   const [activity, setActivity] = useState<ReadingActivity[]>([]);
   const [completedBooks, setCompletedBooks] = useState(0);
   const { profile, loading: profileLoading } = useReaderProfile();
@@ -22,6 +27,7 @@ export default function StatisticsScreen() {
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState(false);
   const [heatmapReady, setHeatmapReady] = useState(false);
+  const weekList = useRef<FlatList<HeatmapWeek>>(null);
   const theme = getReaderTheme(profile?.theme_key);
 
   const loadData = useCallback(async (isActive: () => boolean) => {
@@ -69,18 +75,30 @@ export default function StatisticsScreen() {
   const totalPages = activity.reduce((sum, item) => sum + item.pages_read, 0);
   const longestStreak = useMemo(() => calculateLongestStreak(activity), [activity]);
   const weeks = useMemo(() => heatmapReady ? makeYearGrid(year) : [], [heatmapReady, year]);
+  const initialWeekIndex = year === currentYear ? leadingWeekIndex(weeks, todayIso) : 0;
   const selectedPages = pagesByDate.get(selectedDate) ?? 0;
 
   if (profileLoading || !profile) {
     return <SafeAreaView style={styles.loadingScreen}><ActivityIndicator color="#777B70" /></SafeAreaView>;
   }
 
-  function changeYear(nextYear: number) {
+  function changeYear(nextYear: number, date = nextYear === currentYear ? todayIso : `${nextYear}-01-01`) {
     setYear(nextYear);
-    setSelectedDate(nextYear === today.getFullYear() ? todayIso : `${nextYear}-01-01`);
+    setSelectedDate(date);
     setLoading(true);
     setLoadError(false);
     setHeatmapReady(false);
+  }
+
+  function goToToday() {
+    const now = new Date();
+    const date = localDateKey(now);
+    if (now.getFullYear() !== year) {
+      changeYear(now.getFullYear(), date);
+      return;
+    }
+    setSelectedDate(date);
+    weekList.current?.scrollToOffset({ offset: leadingWeekIndex(weeks, date) * weekColumnStep, animated: false });
   }
 
   return (
@@ -91,7 +109,8 @@ export default function StatisticsScreen() {
         </Pressable>
         <ThemeSceneHeader
           themeKey={profile.theme_key}
-          eyebrow={`SEU CAMINHO DE LEITURA ${theme.symbol}`}
+          eyebrow="SEU CAMINHO DE LEITURA"
+          showThemeIcon
           title="Estatísticas"
           subtitle="Cada página registrada deixa uma marca no seu ano."
           minHeight={150}
@@ -103,7 +122,7 @@ export default function StatisticsScreen() {
             <Text style={[styles.yearArrowText, { color: theme.accent }]}>‹</Text>
           </Pressable>
           <Text style={[styles.yearText, { color: theme.ink }]}>{year}</Text>
-          <Pressable onPress={() => changeYear(year + 1)} disabled={year >= today.getFullYear()} accessibilityRole="button" accessibilityLabel="Ver próximo ano" style={[styles.yearArrow, year >= today.getFullYear() && styles.disabled]}>
+          <Pressable onPress={() => changeYear(year + 1)} disabled={year >= currentYear} accessibilityRole="button" accessibilityLabel="Ver próximo ano" style={[styles.yearArrow, year >= currentYear && styles.disabled]}>
             <Text style={[styles.yearArrowText, { color: theme.accent }]}>›</Text>
           </Pressable>
         </View>
@@ -116,7 +135,12 @@ export default function StatisticsScreen() {
         </View>
 
         <View style={[styles.heatmapCard, { backgroundColor: theme.paper, borderColor: theme.line, borderRadius: theme.cardRadius }]}>
-          <Text style={[styles.cardTitle, { color: theme.ink }]}>Mapa de leitura</Text>
+          <View style={styles.mapHeader}>
+            <Text accessibilityRole="header" style={[styles.cardTitle, { color: theme.ink }]}>Mapa de leitura</Text>
+            <Pressable accessibilityRole="button" accessibilityHint="Mostra a semana atual e seleciona a data de hoje" onPress={goToToday} style={[styles.todayButton, { backgroundColor: theme.soft }]}>
+              <Text style={[styles.todayLabel, { color: theme.accent }]}>Hoje</Text>
+            </Pressable>
+          </View>
           <Text style={[styles.cardSubtitle, { color: theme.muted }]}>Páginas por dia · toque em um quadrado para ver detalhes</Text>
           {loadError ? (
             <View style={styles.heatmapLoading}>
@@ -128,6 +152,7 @@ export default function StatisticsScreen() {
                 {['D', 'S', 'T', 'Q', 'Q', 'S', 'S'].map((day, index) => <Text key={`${day}-${index}`} style={[styles.weekday, { color: theme.muted }]}>{day}</Text>)}
               </View>
               <FlatList
+                ref={weekList}
                 style={styles.weekList}
                 horizontal
                 data={weeks}
@@ -135,10 +160,11 @@ export default function StatisticsScreen() {
                 showsHorizontalScrollIndicator={false}
                 contentContainerStyle={styles.heatmapScroll}
                 initialNumToRender={24}
+                initialScrollIndex={initialWeekIndex || undefined}
                 maxToRenderPerBatch={12}
                 windowSize={1}
                 updateCellsBatchingPeriod={25}
-                getItemLayout={(_, index) => ({ length: 15, offset: 15 * index, index })}
+                getItemLayout={(_, index) => ({ length: weekColumnStep, offset: weekColumnStep * index, index })}
                 renderItem={({ item: week }) => (
                   <View style={styles.weekColumn}>
                     <Text style={[styles.monthLabel, { color: theme.muted }]} numberOfLines={1}>{week.monthLabel}</Text>
@@ -221,14 +247,18 @@ const HeatmapDayCell = memo(function HeatmapDayCell({
   );
 });
 
-function makeYearGrid(year: number) {
+function leadingWeekIndex(weeks: HeatmapWeek[], date: string) {
+  return Math.max(0, weeks.findIndex((week) => week.days.includes(date)) - 2);
+}
+
+function makeYearGrid(year: number): HeatmapWeek[] {
   const firstDay = new Date(year, 0, 1, 12);
   const weekCount = Math.ceil((daysInYear(year) + firstDay.getDay()) / 7);
   const start = new Date(year, 0, 1 - firstDay.getDay(), 12);
   return Array.from({ length: weekCount }, (_, weekIndex) => {
     const dates = Array.from({ length: 7 }, (_, dayIndex) => {
       const date = new Date(start.getFullYear(), start.getMonth(), start.getDate() + weekIndex * 7 + dayIndex, 12);
-      return date.getFullYear() === year ? toIsoDate(date) : null;
+      return date.getFullYear() === year ? localDateKey(date) : null;
     });
     const firstOfMonth = dates.find((date) => date?.endsWith('-01'));
     const monthLabel = firstOfMonth ? new Date(`${firstOfMonth}T12:00:00`).toLocaleDateString('pt-BR', { month: 'short' }).replace('.', '') : '';
@@ -262,10 +292,6 @@ function heatColor(pages: number, theme: ReturnType<typeof getReaderTheme>) {
   return theme.soft;
 }
 
-function toIsoDate(date: Date) {
-  return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
-}
-
 function formatDate(value: string) {
   const [year, month, day] = value.split('-').map(Number);
   return new Date(year, month - 1, day, 12).toLocaleDateString('pt-BR', { day: 'numeric', month: 'long', year: 'numeric' });
@@ -286,26 +312,29 @@ const styles = StyleSheet.create({
   summaryGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: 9, marginTop: 12 },
   summaryCard: { width: '48%', minHeight: 78, borderWidth: 1, padding: 12, justifyContent: 'center' },
   summaryValue: { fontSize: 20, fontWeight: '700' },
-  summaryLabel: { fontSize: 10, marginTop: 3 },
+  summaryLabel: { fontSize: 12, lineHeight: 16, marginTop: 3 },
   heatmapCard: { borderWidth: 1, padding: 14, marginTop: 17 },
-  cardTitle: { fontSize: 15, fontWeight: '700' },
-  cardSubtitle: { fontSize: 10, lineHeight: 15, marginTop: 4 },
+  mapHeader: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 },
+  cardTitle: { flexShrink: 1, fontSize: 15, fontWeight: '700' },
+  todayButton: { minHeight: 44, paddingHorizontal: 14, borderRadius: 9, justifyContent: 'center', alignItems: 'center' },
+  todayLabel: { fontSize: 12, fontWeight: '700' },
+  cardSubtitle: { fontSize: 12, lineHeight: 18, marginTop: 4 },
   heatmapScroll: { paddingTop: 17, paddingBottom: 5 },
   weekList: { flex: 1 },
   heatmapLoading: { height: 136, alignItems: 'center', justifyContent: 'center', gap: 8 },
   heatmapLoadingText: { fontSize: 10 },
   heatmapGrid: { flexDirection: 'row', alignItems: 'flex-start' },
-  weekdayColumn: { width: 19, paddingTop: 34, gap: 3 },
-  weekday: { width: 12, height: 12, fontSize: 8, lineHeight: 11, textAlign: 'center' },
-  weekColumn: { width: 13, marginRight: 2 },
-  monthLabel: { height: 12, width: 15, fontSize: 8, lineHeight: 10, marginBottom: 5 },
+  weekdayColumn: { width: 22, paddingTop: 36, gap: 3 },
+  weekday: { width: 15, height: 14, fontSize: 9, lineHeight: 13, textAlign: 'center' },
+  weekColumn: { width: weekColumnWidth, marginRight: weekColumnGap },
+  monthLabel: { height: 14, width: 18, fontSize: 9, lineHeight: 12, marginBottom: 5 },
   weekDays: { gap: 3 },
   dayCell: { width: 12, height: 12, borderRadius: 3, borderWidth: 1 },
   selectedDay: { borderTopWidth: 1, marginTop: 11, paddingTop: 10, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 },
-  selectedDateText: { flex: 1, fontSize: 11, fontWeight: '600' },
-  selectedPagesText: { fontSize: 11, fontWeight: '700' },
+  selectedDateText: { flex: 1, fontSize: 12, fontWeight: '600' },
+  selectedPagesText: { fontSize: 12, fontWeight: '700' },
   legend: { flexDirection: 'row', alignItems: 'center', justifyContent: 'flex-end', gap: 5, marginTop: 11 },
-  legendText: { fontSize: 9 },
+  legendText: { fontSize: 11 },
   legendCell: { width: 11, height: 11, borderRadius: 3 },
-  note: { fontSize: 9, lineHeight: 14, marginTop: 11 },
+  note: { fontSize: 11, lineHeight: 16, marginTop: 11 },
 });

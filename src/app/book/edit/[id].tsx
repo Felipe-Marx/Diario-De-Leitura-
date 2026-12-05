@@ -10,6 +10,7 @@ import { getReaderTheme } from '@/constants/reader-themes';
 import { ThemeSceneHeader } from '@/components/theme-scene-header';
 import { formatRatingValue, RatingStars } from '@/components/rating-stars';
 import { useReaderProfile } from '@/providers/reader-profile';
+import { parsePageCount, validateReadingDates } from '@/db/reading-rules';
 
 export default function EditBookScreen() {
   const database = useSQLiteContext();
@@ -53,55 +54,43 @@ export default function EditBookScreen() {
   }, [loadData]));
 
   async function handleSave() {
-    const parsedTotalPages = Number(totalPages);
-    const parsedCurrentPage = Number(currentPage);
+    const parsedTotalPages = parsePageCount(totalPages);
+    const parsedCurrentPage = parsePageCount(currentPage);
     if (!title.trim() || !author.trim()) {
       Alert.alert('Confira os dados', 'Título e autor são obrigatórios.');
       return;
     }
-    if (!Number.isInteger(parsedTotalPages) || parsedTotalPages < 1) {
+    if (parsedTotalPages === null || parsedTotalPages < 1) {
       Alert.alert('Confira o total de páginas', 'Informe um número inteiro maior que zero.');
       return;
     }
-    if (!currentPage.trim() || !Number.isInteger(parsedCurrentPage) || parsedCurrentPage < 0 || parsedCurrentPage > parsedTotalPages) {
+    if (parsedCurrentPage === null || parsedCurrentPage > parsedTotalPages) {
       Alert.alert('Confira a página atual', `Use um número entre 0 e ${parsedTotalPages}.`);
       return;
     }
-    const isValidDate = (value: string) => {
-      if (!value.trim()) return true;
-      if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
-      const parsed = new Date(`${value}T00:00:00Z`);
-      return !Number.isNaN(parsed.getTime()) && parsed.toISOString().slice(0, 10) === value;
-    };
-    if (!isValidDate(startedAt) || !isValidDate(completedAt)) {
-      Alert.alert('Confira as datas', 'A data informada não é válida.');
-      return;
-    }
-    if (startedAt && completedAt && completedAt < startedAt) {
-      Alert.alert('Confira o período', 'A conclusão não pode ser anterior ao início da leitura.');
+    try {
+      validateReadingDates(startedAt.trim() || null, completedAt.trim() || null);
+    } catch (error) {
+      Alert.alert('Confira as datas', error instanceof Error ? error.message : 'Informe datas válidas.');
       return;
     }
 
     setSaving(true);
     try {
-      const today = new Date();
-      const todayIso = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, '0')}-${String(today.getDate()).padStart(2, '0')}`;
-      const resolvedStartedAt = startedAt.trim() || (parsedCurrentPage > 0 && book?.status === 'quero_ler' ? todayIso : null);
-      const resolvedCompletedAt = completedAt.trim() || (parsedCurrentPage >= parsedTotalPages && book?.status !== 'concluido' ? todayIso : null);
       await updateBookDetails(database, {
         id: bookId,
         title,
         author,
         total_pages: parsedTotalPages,
-        current_page: completedAt.trim() ? parsedTotalPages : parsedCurrentPage,
+        current_page: parsedCurrentPage,
         format,
         rating,
-        started_at: resolvedStartedAt,
-        completed_at: resolvedCompletedAt,
+        started_at: startedAt.trim() || null,
+        completed_at: completedAt.trim() || null,
       });
       router.back();
-    } catch {
-      Alert.alert('Não foi possível atualizar', 'Tente salvar as alterações novamente.');
+    } catch (error) {
+      Alert.alert('Não foi possível atualizar', error instanceof Error ? error.message : 'Tente salvar as alterações novamente.');
     } finally {
       setSaving(false);
     }
@@ -117,7 +106,8 @@ export default function EditBookScreen() {
         <Pressable onPress={() => router.back()}><Text style={[styles.back, { color: theme.accent }]}>‹ Voltar</Text></Pressable>
         <ThemeSceneHeader
           themeKey={profile.theme_key}
-          eyebrow={`SUA ESTANTE ${theme.symbol}`}
+          eyebrow="SUA ESTANTE"
+          showThemeIcon
           title="Editar livro"
           subtitle="Atualize os dados e ajuste o progresso para a página em que você está."
           minHeight={160}
@@ -148,7 +138,7 @@ export default function EditBookScreen() {
 
             <ReadingDateField label="Data de início da leitura (opcional)" value={startedAt} onChange={setStartedAt} isOpen={openDatePicker === 'started'} onOpen={() => setOpenDatePicker('started')} onClose={() => setOpenDatePicker(null)} theme={theme} />
         <ReadingDateField label="Data de conclusão (opcional)" value={completedAt} onChange={setCompletedAt} isOpen={openDatePicker === 'completed'} onOpen={() => setOpenDatePicker('completed')} onClose={() => setOpenDatePicker(null)} theme={theme} />
-            <Text style={[styles.helper, { color: theme.muted }]}>Preencha as datas para organizar leituras anteriores em suas estantes por ano. Datas antigas não são preenchidas automaticamente.</Text>
+            <Text style={[styles.helper, { color: theme.muted }]}>Para reabrir uma leitura, limpe a data de conclusão e informe uma página abaixo do total. Se mantiver a última página, a conclusão registrada será preservada.</Text>
 
             <Pressable style={[styles.saveButton, { backgroundColor: theme.accent, borderRadius: theme.cardRadius }, saving && styles.disabled]} onPress={() => void handleSave()} disabled={saving}>
               <Text style={[styles.saveButtonText, { color: theme.buttonText }]}>{saving ? 'Salvando…' : 'Salvar alterações'}</Text>

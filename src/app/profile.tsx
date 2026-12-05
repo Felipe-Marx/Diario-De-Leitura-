@@ -21,6 +21,7 @@ import { saveReaderProfile, type ReaderProfile } from '@/db/books';
 import { getReaderTheme, readerThemes, normalizeReaderThemeKey, type ReaderThemeKey } from '@/constants/reader-themes';
 import { readerThemeArtwork } from '@/constants/reader-theme-artwork';
 import { ThemeSceneHeader } from '@/components/theme-scene-header';
+import { ReadingIcon } from '@/components/reading-icon';
 import { createBackupFile, readBackupFile, restoreBackupFile, saveImagePermanently } from '@/services/local-images';
 import { useReaderProfile } from '@/providers/reader-profile';
 
@@ -96,20 +97,13 @@ export default function ProfileScreen() {
         Alert.alert('Compartilhamento indisponível', 'Este aparelho não oferece um destino para salvar o arquivo.');
         return;
       }
-      const profileForBackup = {
-        ...profile,
-        display_name: profile.display_name.trim() || 'Pessoa leitora',
-        annual_goal: Math.max(1, Number.parseInt(String(profile.annual_goal), 10) || 1),
-      };
-      await saveReaderProfile(database, profileForBackup);
-      setProfileDraft(profileForBackup);
-      setCachedProfile(profileForBackup);
-      const uri = await createBackupFile(database);
+      const { uri, missingImages } = await createBackupFile(database);
       await Sharing.shareAsync(uri, {
         dialogTitle: 'Salvar backup do Diário de Leitura',
         mimeType: 'application/json',
         UTI: 'public.json',
       });
+      if (missingImages) Alert.alert('Backup sem algumas imagens', `${missingImages} imagem(ns) indisponível(is) ficaram fora do arquivo. Os dados e as anotações foram incluídos.`);
     } catch (error) {
       Alert.alert('Não foi possível criar o backup', error instanceof Error ? error.message : 'Tente novamente.');
     } finally {
@@ -146,7 +140,7 @@ export default function ProfileScreen() {
       setBackupBusy(false);
       Alert.alert(
         'Restaurar este backup?',
-        `O conteúdo atual deste aparelho será substituído. O arquivo contém ${parsed.bookCount} ${parsed.bookCount === 1 ? 'livro' : 'livros'} e ${parsed.noteCount} ${parsed.noteCount === 1 ? 'anotação' : 'anotações'}, além do perfil e das imagens.`,
+        `O conteúdo atual deste aparelho será substituído. O arquivo contém ${parsed.bookCount} ${parsed.bookCount === 1 ? 'livro' : 'livros'} e ${parsed.noteCount} ${parsed.noteCount === 1 ? 'anotação' : 'anotações'}, além do perfil e das imagens.${parsed.missingImages ? `\n\n${parsed.missingImages} imagem(ns) não vieram no arquivo e não serão recuperadas.` : ''}`,
         [
           { text: 'Cancelar', style: 'cancel' },
           { text: 'Restaurar', style: 'destructive', onPress: () => void restoreConfirmed(parsed.backup) },
@@ -242,11 +236,11 @@ export default function ProfileScreen() {
                       accessibilityLabel={readerThemeArtwork[themeKey].description}
                     />
                     <View style={[styles.themeThumbSymbol, { backgroundColor: option.accent }]}>
-                      <Text style={[styles.themeSymbolText, { color: option.buttonText }]}>{option.symbol}</Text>
+                      <ReadingIcon name={option.icon} color={option.buttonText} size={13} />
                     </View>
                   </View>
                   <View style={styles.themeCopy}>
-                    <Text style={[styles.themeLabel, { color: option.ink }, selected && { color: option.accent }]}>{option.label}</Text>
+                    <Text style={[styles.themeLabel, { color: selected ? option.accent : option.ink, fontFamily: option.headingFont }]}>{option.label}</Text>
                     <Text style={[styles.themeDescription, { color: option.muted }]}>{option.description}</Text>
                   </View>
                   {selected && <Text style={[styles.check, { color: option.accent }]}>✓</Text>}
@@ -285,7 +279,7 @@ export default function ProfileScreen() {
           <Pressable onPress={() => void handleChooseBackup()} style={[styles.backupRestoreButton, { borderColor: theme.accent, borderRadius: theme.cardRadius }, backupBusy && styles.disabled]} disabled={backupBusy || saving} accessibilityRole="button">
             <Text style={[styles.backupButtonText, { color: theme.accent }]}>Restaurar de um arquivo</Text>
           </Pressable>
-          <Text style={[styles.helper, { color: theme.muted }]}>O arquivo inclui anotações e imagens, não é criptografado e deve ser guardado em local privado. Restaurar substitui os dados atuais.</Text>
+          <Text style={[styles.helper, { color: theme.muted }]}>O arquivo inclui o perfil salvo, anotações e imagens disponíveis. Não é criptografado: guarde em local privado. Restaurar substitui os dados atuais.</Text>
         </View>
         <Text style={[styles.localNote, { color: theme.muted }]}>Seu perfil e suas preferências ficam salvos neste aparelho.</Text>
       </ScrollView>
@@ -306,10 +300,10 @@ const styles = StyleSheet.create({
   avatarInitial: { fontSize: 39, fontWeight: '700' },
   avatarBadge: { position: 'absolute', right: 0, bottom: 1, width: 29, height: 29, borderRadius: 15, alignItems: 'center', justifyContent: 'center', borderWidth: 3, borderColor: '#F7F4EC' },
   avatarBadgeText: { color: '#FFFFFF', fontSize: 16, fontWeight: '700', lineHeight: 18 },
-  avatarHint: { color: '#777B70', fontSize: 10, marginTop: 9 },
+  avatarHint: { color: '#777B70', fontSize: 12, lineHeight: 17, marginTop: 9 },
   section: { marginTop: 15 },
-  sectionTitle: { color: '#282D25', fontSize: 14, fontWeight: '700' },
-  helper: { color: '#777B70', fontSize: 10, marginTop: 4 },
+  sectionTitle: { color: '#282D25', fontSize: 14 },
+  helper: { color: '#777B70', fontSize: 12, lineHeight: 17, marginTop: 4 },
   input: { height: 48, paddingHorizontal: 14, borderRadius: 11, backgroundColor: '#FFFEFA', borderWidth: 1, borderColor: '#E9E5DA', marginTop: 10, color: '#282D25', fontSize: 13 },
   themeGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginTop: 12 },
   termOptions: { gap: 8, marginTop: 12 },
@@ -319,10 +313,9 @@ const styles = StyleSheet.create({
   themeThumb: { width: 42, height: 56, borderRadius: 8, overflow: 'hidden', position: 'relative' },
   themeThumbImage: { position: 'absolute', top: 0, right: 0, bottom: 0, left: 0 },
   themeThumbSymbol: { position: 'absolute', bottom: 2, right: 2, width: 18, height: 18, borderRadius: 9, alignItems: 'center', justifyContent: 'center' },
-  themeSymbolText: { fontSize: 10, fontWeight: '700' },
   themeCopy: { flex: 1, gap: 3 },
-  themeLabel: { color: '#585C53', fontSize: 10, fontWeight: '700' },
-  themeDescription: { color: '#777B70', fontSize: 8, lineHeight: 11 },
+  themeLabel: { fontSize: 14, lineHeight: 18 },
+  themeDescription: { color: '#777B70', fontSize: 10, lineHeight: 14 },
   check: { fontSize: 12, fontWeight: '700' },
   goalRow: { flexDirection: 'row', alignItems: 'center', gap: 9, marginTop: 11 },
   goalText: { color: '#585C53', fontSize: 12 },
@@ -336,5 +329,5 @@ const styles = StyleSheet.create({
   backupButtonText: { fontSize: 12, fontWeight: '700' },
   backupPrimaryText: { fontSize: 12, fontWeight: '700' },
   disabled: { opacity: 0.6 },
-  localNote: { color: '#777B70', fontSize: 9, textAlign: 'center', marginTop: 11 },
+  localNote: { color: '#777B70', fontSize: 11, lineHeight: 16, textAlign: 'center', marginTop: 11 },
 });

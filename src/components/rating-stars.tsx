@@ -1,7 +1,5 @@
 import { Pressable, StyleSheet, View } from 'react-native';
-import Svg, { Path } from 'react-native-svg';
-
-const starPath = 'M12 2.5 14.9 8.3 21.3 9.2 16.7 13.8 17.8 20.5 12 17.3 6.2 20.5 7.3 13.8 2.7 9.2 9.1 8.3Z';
+import { ReadingIcon } from '@/components/reading-icon';
 
 type StarFill = 0 | 0.5 | 1;
 
@@ -69,20 +67,10 @@ function ratingLabel(rating: number) {
 function RatingStar({ fill, size, color, emptyColor }: { fill: StarFill; size: number; color: string; emptyColor: string }) {
   return (
     <View style={{ width: size, height: size }}>
-      <Svg width={size} height={size} viewBox="0 0 24 24">
-        <Path
-          d={starPath}
-          fill={fill === 1 ? color : 'none'}
-          stroke={fill === 1 ? color : emptyColor}
-          strokeWidth={1.5}
-          strokeLinejoin="round"
-        />
-      </Svg>
+      <ReadingIcon name="star" size={size} color={fill === 1 ? color : emptyColor} toneOpacity={fill === 1 ? 1 : 0} />
       {fill === 0.5 && (
         <View pointerEvents="none" style={[styles.halfFill, { width: size / 2 }]}>
-          <Svg width={size} height={size} viewBox="0 0 24 24">
-            <Path d={starPath} fill={color} />
-          </Svg>
+          <ReadingIcon name="star" size={size} color={color} toneOpacity={1} />
         </View>
       )}
     </View>

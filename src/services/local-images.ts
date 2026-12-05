@@ -1,6 +1,7 @@
 import { File, Paths } from 'expo-file-system';
 import type { SQLiteDatabase } from 'expo-sqlite';
-import { getLibraryBackupData, restoreLibraryBackup, type LibraryBackupData } from '@/db/books';
+import { getLibraryBackupData, restoreLibraryBackup, updateCustomCover, type LibraryBackupData } from '@/db/books';
+import { isBookRating, isDateKey } from '@/db/reading-rules';
 
 type BackupImage = { mimeType: string; base64: string };
 type BackupFile = {
@@ -11,14 +12,43 @@ type BackupFile = {
   images: Record<string, BackupImage>;
 };
 
-export type ParsedBackup = { backup: BackupFile; bookCount: number; noteCount: number };
+export type ParsedBackup = { backup: BackupFile; bookCount: number; noteCount: number; missingImages: number };
 const MAX_BACKUP_BYTES = 50 * 1024 * 1024;
+let fileSequence = 0;
 
 export async function saveImagePermanently(sourceUri: string, prefix: string) {
-  const extension = sourceUri.split('.').pop()?.split(/[?#]/)[0] || 'jpg';
-  const destination = new File(Paths.document, `${prefix}-${Date.now()}.${extension}`);
-  await new File(sourceUri).copy(destination);
+  const extension = /\.([a-z0-9]{2,5})(?:[?#]|$)/i.exec(sourceUri)?.[1] ?? 'jpg';
+  const destination = new File(Paths.document, `${prefix}-${Date.now()}-${fileSequence++}.${extension}`);
+  try {
+    await new File(sourceUri).copy(destination);
+  } catch (error) {
+    discardNewImage(destination.uri);
+    throw error;
+  }
   return destination.uri;
+}
+
+export async function changeBookCover(database: SQLiteDatabase, bookId: number, uri: string | null) {
+  const previousUri = await updateCustomCover(database, bookId, uri);
+  const filename = previousUri?.match(/\/(book-cover-\d+-\d+-\d+\.[a-z0-9]+|restored-image-\d+-\d+\.[a-z0-9]+)$/i)?.[1];
+  if (!previousUri?.startsWith('file://') || !filename) return;
+
+  try {
+    if (new File(Paths.document, filename).uri === previousUri) discardNewImage(previousUri);
+  } catch {
+    // The database update already succeeded. Leave the old file if cleanup is unavailable.
+  }
+}
+
+// Use only for newly created files or app files confirmed to have no references.
+export function discardNewImage(uri: string | null) {
+  if (!uri) return;
+  try {
+    const file = new File(uri);
+    if (file.exists) file.delete();
+  } catch {
+    // Preserve the original failure when cleanup is unavailable.
+  }
 }
 
 function imageMimeType(uri: string) {
@@ -38,21 +68,30 @@ function imageExtension(mimeType: string) {
 
 export async function createBackupFile(database: SQLiteDatabase) {
   const data = await getLibraryBackupData(database);
-  const imageUris = new Set([data.profile.avatar_uri, ...data.books.map((book) => book.custom_cover_uri), ...data.shelves.map((shelf) => shelf.icon_uri)]);
+  const imageUris = getLocalImageUris(data);
   const images: Record<string, BackupImage> = {};
+  const unavailable = new Set<string>();
 
   for (const uri of imageUris) {
-    if (!uri?.startsWith('file://')) continue;
-    const image = new File(uri);
-    if (!image.exists) throw new Error('Uma foto salva no app não está mais disponível.');
-    images[uri] = { mimeType: imageMimeType(uri), base64: await image.base64() };
+    try {
+      const image = new File(uri);
+      if (!image.exists) unavailable.add(uri);
+      else images[uri] = { mimeType: imageMimeType(uri), base64: await image.base64() };
+    } catch {
+      unavailable.add(uri);
+    }
   }
 
   const backup: BackupFile = {
     format: 'diario-leitura-backup',
     version: 1,
     exportedAt: new Date().toISOString(),
-    data,
+    data: {
+      ...data,
+      profile: { ...data.profile, avatar_uri: withoutUnavailableImage(data.profile.avatar_uri, unavailable) },
+      books: data.books.map((book) => ({ ...book, custom_cover_uri: withoutUnavailableImage(book.custom_cover_uri, unavailable) })),
+      shelves: data.shelves.map((shelf) => ({ ...shelf, icon_uri: withoutUnavailableImage(shelf.icon_uri, unavailable) })),
+    },
     images,
   };
   const content = JSON.stringify(backup);
@@ -63,11 +102,32 @@ export async function createBackupFile(database: SQLiteDatabase) {
   const file = new File(Paths.cache, `diario-leitura-${stamp}.json`);
   file.create({ overwrite: true });
   file.write(content, { encoding: 'utf8' });
-  return file.uri;
+  return { uri: file.uri, missingImages: unavailable.size };
+}
+
+function getLocalImageUris(data: LibraryBackupData) {
+  return new Set([data.profile.avatar_uri, ...data.books.map((book) => book.custom_cover_uri), ...data.shelves.map((shelf) => shelf.icon_uri)]
+    .filter((uri): uri is string => typeof uri === 'string' && uri.startsWith('file://')));
+}
+
+function withoutUnavailableImage(uri: string | null, unavailable: Set<string>) {
+  return uri && unavailable.has(uri) ? null : uri;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function isOptionalText(value: unknown) {
+  return value == null || typeof value === 'string';
+}
+
+function isInteger(value: unknown, min = 1): value is number {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= min;
+}
+
+function isTimestamp(value: unknown): value is string {
+  return typeof value === 'string' && /^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}/.test(value) && Number.isFinite(Date.parse(value.replace(' ', 'T')));
 }
 
 function validateBackup(value: unknown): BackupFile {
@@ -83,57 +143,69 @@ function validateBackup(value: unknown): BackupFile {
     throw new Error('O arquivo de backup está incompleto ou inválido.');
   }
   if (typeof profile.display_name !== 'string' || typeof profile.theme_key !== 'string'
-    || typeof profile.annual_goal !== 'number' || typeof profile.reader_term !== 'string') {
+    || !isOptionalText(profile.avatar_uri)
+    || (profile.annual_goal != null && !isInteger(profile.annual_goal, 0))
+    || (profile.reader_term != null && !['masculine', 'feminine', 'neutral'].includes(profile.reader_term as string))) {
     throw new Error('Os dados do perfil neste backup são inválidos.');
   }
 
   const ids = new Set<number>();
   for (const book of books) {
-    if (!isRecord(book) || typeof book.id !== 'number' || ids.has(book.id)
+    if (!isRecord(book) || !isInteger(book.id) || ids.has(book.id)
       || typeof book.title !== 'string' || typeof book.author !== 'string'
-      || typeof book.total_pages !== 'number' || typeof book.current_page !== 'number'
-      || (book.rating !== undefined && book.rating !== null && (typeof book.rating !== 'number' || !Number.isInteger(book.rating) || book.rating < 1 || book.rating > 5))
+      || !isInteger(book.total_pages) || !isInteger(book.current_page, 0) || book.current_page > book.total_pages
+      || (book.rating != null && !isBookRating(book.rating))
       || (book.format !== undefined && book.format !== null && book.format !== 'fisico' && book.format !== 'kindle')
-      || !['quero_ler', 'lendo', 'concluido'].includes(String(book.status))
-      || typeof book.created_at !== 'string') {
+      || !['quero_ler', 'lendo', 'concluido'].includes(book.status as string)
+      || !['google_volume_id', 'google_info_link', 'google_cover_uri', 'custom_cover_uri'].every((field) => isOptionalText(book[field]))
+      || (book.started_at != null && !isDateKey(book.started_at))
+      || (book.completed_at != null && !isDateKey(book.completed_at))
+      || !isTimestamp(book.created_at)) {
       throw new Error('Há dados de livro inválidos neste backup.');
     }
     ids.add(book.id);
   }
+  const noteIds = new Set<number>();
   for (const note of notes) {
-    if (!isRecord(note) || typeof note.id !== 'number' || typeof note.book_id !== 'number'
-      || !ids.has(note.book_id) || typeof note.text !== 'string' || typeof note.created_at !== 'string') {
+    if (!isRecord(note) || !isInteger(note.id) || noteIds.has(note.id) || !isInteger(note.book_id)
+      || !ids.has(note.book_id) || typeof note.text !== 'string' || !isTimestamp(note.created_at)
+      || (note.page_number != null && !isInteger(note.page_number))
+      || (note.updated_at != null && !isTimestamp(note.updated_at))) {
       throw new Error('Há anotações inválidas ou sem livro correspondente neste backup.');
     }
+    noteIds.add(note.id);
   }
+  const activityKeys = new Set<string>();
   for (const activity of readingActivity) {
-    if (!isRecord(activity) || typeof activity.book_id !== 'number'
-      || !ids.has(activity.book_id) || typeof activity.reading_date !== 'string'
-      || !/^\d{4}-\d{2}-\d{2}$/.test(activity.reading_date)
-      || typeof activity.pages_read !== 'number' || !Number.isInteger(activity.pages_read)
-      || activity.pages_read < 1) {
-      throw new Error('HÃ¡ registros de leitura diÃ¡ria invÃ¡lidos neste backup.');
+    if (!isRecord(activity) || !isInteger(activity.book_id)
+      || !ids.has(activity.book_id) || !isDateKey(activity.reading_date)
+      || !isInteger(activity.pages_read) || activityKeys.has(`${activity.book_id}:${activity.reading_date}`)) {
+      throw new Error('Há registros de leitura diária inválidos ou repetidos neste backup.');
     }
+    activityKeys.add(`${activity.book_id}:${activity.reading_date}`);
   }
   const shelfIds = new Set<number>();
   for (const shelf of shelves) {
-    if (!isRecord(shelf) || typeof shelf.id !== 'number' || shelfIds.has(shelf.id)
+    if (!isRecord(shelf) || !isInteger(shelf.id) || shelfIds.has(shelf.id)
       || typeof shelf.name !== 'string' || typeof shelf.color !== 'string' || typeof shelf.icon !== 'string'
       || (shelf.icon_uri !== undefined && shelf.icon_uri !== null && typeof shelf.icon_uri !== 'string')
-      || typeof shelf.sort_order !== 'number' || typeof shelf.created_at !== 'string') {
+      || !isInteger(shelf.sort_order, 0) || !isTimestamp(shelf.created_at)) {
       throw new Error('Há dados de estante inválidos neste backup.');
     }
     shelfIds.add(shelf.id);
   }
+  const shelfBookKeys = new Set<string>();
   for (const shelfBook of shelfBooks) {
-    if (!isRecord(shelfBook) || typeof shelfBook.shelf_id !== 'number' || !shelfIds.has(shelfBook.shelf_id)
-      || typeof shelfBook.book_id !== 'number' || !ids.has(shelfBook.book_id)
-      || typeof shelfBook.sort_order !== 'number') {
+    if (!isRecord(shelfBook) || !isInteger(shelfBook.shelf_id) || !shelfIds.has(shelfBook.shelf_id)
+      || !isInteger(shelfBook.book_id) || !ids.has(shelfBook.book_id)
+      || !isInteger(shelfBook.sort_order, 0) || shelfBookKeys.has(`${shelfBook.shelf_id}:${shelfBook.book_id}`)) {
       throw new Error('Há livros vinculados a estantes inválidas neste backup.');
     }
+    shelfBookKeys.add(`${shelfBook.shelf_id}:${shelfBook.book_id}`);
   }
   for (const image of Object.values(value.images)) {
-    if (!isRecord(image) || typeof image.mimeType !== 'string' || typeof image.base64 !== 'string') {
+    if (!isRecord(image) || typeof image.mimeType !== 'string' || typeof image.base64 !== 'string'
+      || image.base64.length === 0 || image.base64.length % 4 !== 0 || !/^[A-Za-z0-9+/]+={0,2}$/.test(image.base64)) {
       throw new Error('Há uma imagem inválida neste backup.');
     }
   }
@@ -141,7 +213,14 @@ function validateBackup(value: unknown): BackupFile {
     ...value,
     data: {
       ...value.data,
-      books: books.map((book) => ({ ...book, rating: book.rating ?? null, format: book.format === 'kindle' ? 'kindle' : book.format === 'fisico' ? 'fisico' : null })),
+      profile: { ...profile, avatar_uri: profile.avatar_uri ?? null, annual_goal: Math.max(1, typeof profile.annual_goal === 'number' ? profile.annual_goal : 12), reader_term: profile.reader_term ?? 'neutral' },
+      books: books.map((book) => ({
+        ...book, rating: book.rating ?? null, format: book.format ?? null,
+        google_volume_id: book.google_volume_id ?? null, google_info_link: book.google_info_link ?? null,
+        google_cover_uri: book.google_cover_uri ?? null, custom_cover_uri: book.custom_cover_uri ?? null,
+        started_at: book.started_at ?? null, completed_at: book.completed_at ?? null,
+      })),
+      notes: notes.map((note) => ({ ...note, page_number: note.page_number ?? null, updated_at: note.updated_at ?? null })),
       readingActivity,
       shelves: shelves.map((shelf) => ({ ...shelf, icon_uri: shelf.icon_uri ?? null })),
       shelfBooks,
@@ -160,31 +239,36 @@ export async function readBackupFile(uri: string): Promise<ParsedBackup> {
     throw new Error('O arquivo não contém um JSON de backup válido.');
   }
   const backup = validateBackup(parsed);
-  return { backup, bookCount: backup.data.books.length, noteCount: backup.data.notes.length };
+  const missingImages = [...getLocalImageUris(backup.data)].filter((uri) => !Object.prototype.hasOwnProperty.call(backup.images, uri)).length;
+  return { backup, bookCount: backup.data.books.length, noteCount: backup.data.notes.length, missingImages };
 }
 
 export async function restoreBackupFile(database: SQLiteDatabase, backup: BackupFile) {
   const restoredUris = new Map<string, string>();
-  let imageIndex = 0;
-  for (const [oldUri, imageData] of Object.entries(backup.images)) {
-    const file = new File(Paths.document, `restored-image-${Date.now()}-${imageIndex}.${imageExtension(imageData.mimeType)}`);
-    imageIndex += 1;
-    file.create({ overwrite: true });
-    file.write(imageData.base64, { encoding: 'base64' });
-    restoredUris.set(oldUri, file.uri);
+  try {
+    for (const oldUri of getLocalImageUris(backup.data)) {
+      if (!Object.prototype.hasOwnProperty.call(backup.images, oldUri)) continue;
+      const imageData = backup.images[oldUri];
+      const file = new File(Paths.document, `restored-image-${Date.now()}-${fileSequence++}.${imageExtension(imageData.mimeType)}`);
+      file.create();
+      restoredUris.set(oldUri, file.uri);
+      file.write(imageData.base64, { encoding: 'base64' });
+    }
+    const remapImage = (uri: string | null) => {
+      if (!uri?.startsWith('file://')) return uri;
+      return restoredUris.get(uri) ?? null;
+    };
+    const data: LibraryBackupData = {
+      profile: { ...backup.data.profile, avatar_uri: remapImage(backup.data.profile.avatar_uri) },
+      books: backup.data.books.map((book) => ({ ...book, custom_cover_uri: remapImage(book.custom_cover_uri) })),
+      notes: backup.data.notes,
+      readingActivity: backup.data.readingActivity,
+      shelves: backup.data.shelves.map((shelf) => ({ ...shelf, icon_uri: remapImage(shelf.icon_uri) })),
+      shelfBooks: backup.data.shelfBooks,
+    };
+    await restoreLibraryBackup(database, data);
+  } catch (error) {
+    for (const uri of restoredUris.values()) discardNewImage(uri);
+    throw error;
   }
-
-  const remapImage = (uri: string | null) => {
-    if (!uri?.startsWith('file://')) return uri;
-    return restoredUris.get(uri) ?? null;
-  };
-  const data: LibraryBackupData = {
-    profile: { ...backup.data.profile, avatar_uri: remapImage(backup.data.profile.avatar_uri) },
-    books: backup.data.books.map((book) => ({ ...book, custom_cover_uri: remapImage(book.custom_cover_uri) })),
-    notes: backup.data.notes,
-    readingActivity: backup.data.readingActivity,
-    shelves: (backup.data.shelves ?? []).map((shelf) => ({ ...shelf, icon_uri: remapImage(shelf.icon_uri ?? null) })),
-    shelfBooks: backup.data.shelfBooks ?? [],
-  };
-  await restoreLibraryBackup(database, data);
 }

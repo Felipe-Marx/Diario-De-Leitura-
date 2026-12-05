@@ -15,6 +15,6 @@ export const readerThemeArtwork: Record<ReaderThemeKey, { source: number; descri
   },
   flowers: {
     source: require('../../assets/images/theme-flowers.jpg'),
-    description: 'Ilustração botânica histórica de lírios alaranjados',
+    description: 'Estante ilustrada com livros e vasos de flores em tons rosados, imagem enviada pela pessoa usuária',
   },
 };
