@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Alert,
@@ -19,10 +19,12 @@ import * as ImagePicker from 'expo-image-picker';
 import { DateTimePicker } from '@expo/ui/community/datetime-picker';
 
 import { createBook } from '@/db/books';
+import { parsePageCount, validateReadingDates } from '@/db/reading-rules';
 import { getReaderTheme, normalizeReaderThemeKey } from '@/constants/reader-themes';
 import { ThemeSceneHeader } from '@/components/theme-scene-header';
+import { ReadingIcon } from '@/components/reading-icon';
 import { searchGoogleBooks, type GoogleBook } from '@/services/google-books';
-import { saveImagePermanently } from '@/services/local-images';
+import { discardNewImage, saveImagePermanently } from '@/services/local-images';
 import { useReaderProfile } from '@/providers/reader-profile';
 
 export default function AddBookScreen() {
@@ -41,7 +43,11 @@ export default function AddBookScreen() {
   const [customCoverUri, setCustomCoverUri] = useState<string | null>(null);
   const [searchError, setSearchError] = useState<string | null>(null);
   const [searching, setSearching] = useState(false);
+  const [searched, setSearched] = useState(false);
   const [saving, setSaving] = useState(false);
+  const requestId = useRef(0);
+  const saveBusy = useRef(false);
+  useEffect(() => () => { requestId.current += 1; }, []);
 
   const theme = getReaderTheme(normalizeReaderThemeKey(profile?.theme_key));
 
@@ -50,15 +56,21 @@ export default function AddBookScreen() {
       Alert.alert('O que vamos procurar?', 'Digite um título ou nome de autor.');
       return;
     }
+    const id = ++requestId.current;
     setSearching(true);
+    setSearched(false);
+    setResults([]);
     setSearchError(null);
     try {
-      setResults(await searchGoogleBooks(searchTerm));
+      const books = await searchGoogleBooks(searchTerm);
+      if (id === requestId.current) {
+        setResults(books);
+        setSearched(true);
+      }
     } catch (error) {
-      setResults([]);
-      setSearchError(error instanceof Error ? error.message : 'Tente novamente em instantes.');
+      if (id === requestId.current) setSearchError(error instanceof Error ? error.message : 'Tente novamente em instantes.');
     } finally {
-      setSearching(false);
+      if (id === requestId.current) setSearching(false);
     }
   }
 
@@ -67,8 +79,8 @@ export default function AddBookScreen() {
     setTitle(book.title);
     setAuthor(book.author === 'Autor não informado' ? '' : book.author);
     setTotalPages(book.pageCount ? String(book.pageCount) : '');
-    setCustomCoverUri(null);
     setResults([]);
+    setSearched(false);
   }
 
   async function handlePickCover() {
@@ -80,8 +92,7 @@ export default function AddBookScreen() {
         quality: 0.9,
       });
       if (!result.canceled && result.assets[0]) {
-        const savedUri = await saveImagePermanently(result.assets[0].uri, 'book-cover');
-        setCustomCoverUri(savedUri);
+        setCustomCoverUri(result.assets[0].uri);
       }
     } catch {
       Alert.alert('Não foi possível escolher a capa', 'Verifique o acesso às fotos e tente novamente.');
@@ -89,24 +100,24 @@ export default function AddBookScreen() {
   }
 
   async function handleSave() {
-    const pageCount = Number.parseInt(totalPages, 10);
-    if (!title.trim() || !author.trim() || !Number.isFinite(pageCount) || pageCount < 1) {
+    if (saveBusy.current) return;
+    const pageCount = parsePageCount(totalPages);
+    if (!title.trim() || !author.trim() || pageCount === null || pageCount < 1) {
       Alert.alert('Confira os dados', 'Informe título, autor e um número de páginas maior que zero.');
       return;
     }
-    const isValidDate = (value: string) => {
-      if (!value.trim()) return true;
-      if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
-      const parsed = new Date(`${value}T00:00:00Z`);
-      return !Number.isNaN(parsed.getTime()) && parsed.toISOString().slice(0, 10) === value;
-    };
-    if (!isValidDate(startedAt) || !isValidDate(completedAt) || (startedAt && completedAt && completedAt < startedAt)) {
-      Alert.alert('Confira as datas', 'A conclusão não pode ser anterior ao início da leitura.');
+    try {
+      validateReadingDates(startedAt.trim() || null, completedAt.trim() || null);
+    } catch (error) {
+      Alert.alert('Confira as datas', error instanceof Error ? error.message : 'Informe datas válidas.');
       return;
     }
 
+    saveBusy.current = true;
     setSaving(true);
+    let storedCover: string | null = null;
     try {
+      if (customCoverUri) storedCover = await saveImagePermanently(customCoverUri, 'book-cover');
       await createBook(database, {
         title,
         author,
@@ -115,16 +126,19 @@ export default function AddBookScreen() {
         google_volume_id: selectedBook?.id ?? null,
         google_info_link: selectedBook?.infoLink ?? null,
         google_cover_uri: selectedBook?.coverUri ?? null,
-        custom_cover_uri: customCoverUri,
+        custom_cover_uri: storedCover,
         started_at: startedAt.trim() || null,
         completed_at: completedAt.trim() || null,
       });
-      router.back();
     } catch {
+      discardNewImage(storedCover);
       Alert.alert('Não foi possível salvar', 'Tente adicionar o livro novamente.');
+      return;
     } finally {
+      saveBusy.current = false;
       setSaving(false);
     }
+    router.back();
   }
 
   const displayedCover = customCoverUri ?? selectedBook?.coverUri ?? null;
@@ -138,7 +152,10 @@ export default function AddBookScreen() {
       <ScrollView contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
         <View style={styles.topBar}>
           <Pressable onPress={() => router.back()} accessibilityRole="button"><Text style={[styles.back, { color: theme.accent }]}>‹ Voltar</Text></Pressable>
-          <Text style={[styles.step, { color: theme.accent }]}>ESTANTE · NOVO LIVRO {theme.symbol}</Text>
+          <View style={styles.stepGroup}>
+            <Text style={[styles.step, { color: theme.accent }]}>ESTANTE · NOVO LIVRO</Text>
+            <ReadingIcon name={theme.icon} color={theme.accent} size={14} />
+          </View>
         </View>
         <ThemeSceneHeader
           themeKey={profile.theme_key}
@@ -166,7 +183,14 @@ export default function AddBookScreen() {
         <View style={styles.searchRow}>
           <TextInput
             value={searchTerm}
-            onChangeText={setSearchTerm}
+            onChangeText={(value) => {
+              requestId.current += 1;
+              setSearchTerm(value);
+              setResults([]);
+              setSearched(false);
+              setSearchError(null);
+              setSearching(false);
+            }}
             accessibilityLabel="Pesquisar livros por título ou autor"
             onSubmitEditing={() => void handleSearch()}
             placeholder="Título ou autor"
@@ -184,7 +208,7 @@ export default function AddBookScreen() {
             {results.map((book) => (
               <View key={book.id} style={[styles.resultRow, { borderTopColor: theme.line }]}>
                 <Pressable accessibilityRole="button" accessibilityLabel={`Adicionar ${book.title} de ${book.author}`} style={styles.resultSelect} onPress={() => selectResult(book)}>
-                  {book.coverUri ? <Image source={{ uri: book.coverUri }} style={styles.resultCover} contentFit="cover" cachePolicy="disk" /> : <View style={[styles.resultCover, styles.coverPlaceholder]}><Text>✳</Text></View>}
+                  {book.coverUri ? <Image source={{ uri: book.coverUri }} style={styles.resultCover} contentFit="cover" cachePolicy="disk" /> : <View style={[styles.resultCover, styles.coverPlaceholder]}><ReadingIcon name="book-open-text" color={theme.accent} size={20} /></View>}
                   <View style={styles.resultText}>
                     <Text style={[styles.resultBookTitle, { color: theme.ink, fontFamily: theme.headingFont }]} numberOfLines={2}>{book.title}</Text>
                     <Text style={[styles.resultAuthor, { color: theme.muted }]} numberOfLines={1}>{book.author}</Text>
@@ -200,7 +224,7 @@ export default function AddBookScreen() {
           </View>
         )}
         {searchError && <Text style={[styles.searchHint, { color: theme.muted }]}>{searchError}</Text>}
-        {!searchError && searchTerm.trim().length > 0 && results.length === 0 && !searching && (
+        {searched && !searchError && results.length === 0 && !searching && (
           <Text style={[styles.searchHint, { color: theme.muted }]}>A busca não encontrou livros ainda. Confira o termo ou preencha os dados abaixo.</Text>
         )}
 
@@ -225,7 +249,7 @@ export default function AddBookScreen() {
 
         <Text style={[styles.label, { color: theme.ink }]}>Capa</Text>
         <View style={[styles.coverEditor, { backgroundColor: theme.paper, borderColor: theme.line }]}>
-          {displayedCover ? <Image source={{ uri: displayedCover }} style={styles.coverPreview} contentFit="cover" cachePolicy="disk" /> : <View style={[styles.coverPreview, styles.coverPlaceholder]}><Text style={styles.coverFlower}>✳</Text></View>}
+          {displayedCover ? <Image source={{ uri: displayedCover }} style={styles.coverPreview} contentFit="cover" cachePolicy="disk" /> : <View style={[styles.coverPreview, styles.coverPlaceholder]}><ReadingIcon name="book-open-text" color={theme.accent} size={29} /></View>}
           <View style={styles.coverActions}>
             <Text style={[styles.coverChoice, { color: theme.muted }]}>{customCoverUri ? 'Sua foto escolhida' : selectedBook?.coverUri ? 'Capa do Google Books' : 'Escolha uma capa'}</Text>
             <Pressable accessibilityRole="button" style={[styles.coverButton, { backgroundColor: theme.soft }]} onPress={() => void handlePickCover()}>
@@ -294,7 +318,7 @@ const styles = StyleSheet.create({
   dateValue: { fontSize: 13 },
   dateIcon: { fontSize: 18, paddingHorizontal: 8 },
   clearDate: { minHeight: 44, justifyContent: 'center', paddingHorizontal: 7 },
-  clearDateText: { fontSize: 11, fontWeight: '700' },
+  clearDateText: { fontSize: 12, fontWeight: '700' },
   datePickerBox: { marginTop: 8, padding: 8, borderWidth: 1, borderRadius: 12 },
   dateDone: { minHeight: 42, borderRadius: 9, alignItems: 'center', justifyContent: 'center', marginTop: 8 },
   dateDoneText: { fontSize: 12, fontWeight: '700' },
@@ -302,16 +326,17 @@ const styles = StyleSheet.create({
   content: { paddingHorizontal: 22, paddingBottom: 35 },
   topBar: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', paddingVertical: 12 },
   back: { color: '#48654B', fontWeight: '700', fontSize: 13 },
-  step: { color: '#777B70', fontSize: 9, fontWeight: '700', letterSpacing: 1.2 },
+  stepGroup: { flexShrink: 1, flexDirection: 'row', alignItems: 'center', gap: 5 },
+  step: { flexShrink: 1, fontSize: 10, fontWeight: '700', letterSpacing: 1.1 },
   sceneHeader: { marginBottom: 18 },
   searchRow: { flexDirection: 'row', gap: 8 },
   formatOptions: { flexDirection: 'row', gap: 9, marginTop: 4, marginBottom: 9 },
   formatOption: { minHeight: 40, paddingHorizontal: 14, borderWidth: 1, borderRadius: 10, alignItems: 'center', justifyContent: 'center' },
   searchInput: { flex: 1, height: 48, borderRadius: 12, backgroundColor: '#FFFEFA', borderColor: '#E9E5DA', borderWidth: 1, paddingHorizontal: 14, color: '#282D25', fontSize: 14 },
   searchButton: { minWidth: 78, paddingHorizontal: 14, borderRadius: 12, backgroundColor: '#48654B', alignItems: 'center', justifyContent: 'center' },
-  searchButtonText: { color: '#FFFFFF', fontSize: 12, fontWeight: '700' },
+  searchButtonText: { color: '#FFFFFF', fontSize: 13, fontWeight: '700' },
   resultsBox: { marginTop: 12, borderRadius: 14, borderWidth: 1, borderColor: '#E9E5DA', backgroundColor: '#FFFEFA', paddingHorizontal: 12, paddingVertical: 10 },
-  resultsTitle: { color: '#777B70', fontSize: 9, letterSpacing: 1.1, fontWeight: '700', marginBottom: 4 },
+  resultsTitle: { color: '#777B70', fontSize: 10, letterSpacing: 1, fontWeight: '700', marginBottom: 4 },
   googleBrand: { alignSelf: 'flex-end', marginBottom: 5 },
   googleBrandImage: { width: 62, height: 30 },
   resultRow: { paddingVertical: 9, borderTopWidth: 1, borderTopColor: '#F0EDE4' },
@@ -319,26 +344,25 @@ const styles = StyleSheet.create({
   resultCover: { width: 38, height: 54, borderRadius: 4, backgroundColor: '#E8D8C1' },
   coverPlaceholder: { alignItems: 'center', justifyContent: 'center' },
   resultText: { flex: 1, paddingHorizontal: 10 },
-  resultBookTitle: { color: '#282D25', fontSize: 12, fontWeight: '700', lineHeight: 16 },
-  resultAuthor: { color: '#777B70', fontSize: 10, marginTop: 3 },
-  resultPages: { color: '#48654B', fontSize: 9, marginTop: 3 },
+  resultBookTitle: { color: '#282D25', fontSize: 13, fontWeight: '700', lineHeight: 18 },
+  resultAuthor: { color: '#777B70', fontSize: 11, marginTop: 3 },
+  resultPages: { color: '#48654B', fontSize: 11, marginTop: 3 },
   resultArrow: { color: '#48654B', fontSize: 20, paddingHorizontal: 4 },
   googleLink: { alignSelf: 'flex-end', paddingVertical: 5 },
-  googleLinkText: { color: '#48654B', fontSize: 9, fontWeight: '700' },
-  searchHint: { color: '#777B70', fontSize: 11, lineHeight: 16, marginTop: 10 },
+  googleLinkText: { color: '#48654B', fontSize: 11, fontWeight: '700' },
+  searchHint: { color: '#777B70', fontSize: 12, lineHeight: 18, marginTop: 10 },
   formHeading: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginTop: 25, marginBottom: 2 },
   formTitle: { color: '#282D25', fontSize: 17, fontWeight: '700' },
-  googleTag: { color: '#48654B', fontSize: 8, fontWeight: '700', letterSpacing: 0.8 },
-  label: { color: '#282D25', fontSize: 11, fontWeight: '600', marginTop: 14, marginBottom: 6 },
-  input: { height: 46, paddingHorizontal: 13, borderWidth: 1, borderColor: '#E9E5DA', borderRadius: 10, backgroundColor: '#FFFEFA', color: '#282D25', fontSize: 13 },
+  googleTag: { color: '#48654B', fontSize: 10, fontWeight: '700', letterSpacing: 0.8 },
+  label: { color: '#282D25', fontSize: 12, fontWeight: '600', marginTop: 14, marginBottom: 6 },
+  input: { minHeight: 48, paddingVertical: 10, paddingHorizontal: 13, borderWidth: 1, borderColor: '#E9E5DA', borderRadius: 10, backgroundColor: '#FFFEFA', color: '#282D25', fontSize: 14 },
   coverEditor: { flexDirection: 'row', alignItems: 'center', padding: 12, borderRadius: 13, backgroundColor: '#FFFEFA', borderWidth: 1, borderColor: '#E9E5DA' },
   coverPreview: { width: 55, height: 78, borderRadius: 5, backgroundColor: '#E8D8C1' },
-  coverFlower: { color: '#9B7653', fontSize: 24 },
   coverActions: { flex: 1, paddingLeft: 13, gap: 7 },
-  coverChoice: { color: '#777B70', fontSize: 10 },
+  coverChoice: { color: '#777B70', fontSize: 11 },
   coverButton: { alignSelf: 'flex-start', paddingHorizontal: 11, paddingVertical: 8, backgroundColor: '#E8EDE4', borderRadius: 9 },
-  coverButtonText: { color: '#48654B', fontWeight: '700', fontSize: 10 },
-  restoreText: { color: '#777B70', fontSize: 10 },
+  coverButtonText: { color: '#48654B', fontWeight: '700', fontSize: 11 },
+  restoreText: { color: '#777B70', fontSize: 11 },
   saveButton: { height: 50, borderRadius: 13, backgroundColor: '#48654B', alignItems: 'center', justifyContent: 'center', marginTop: 23 },
   disabled: { opacity: 0.65 },
   saveButtonText: { color: '#FFFFFF', fontWeight: '700', fontSize: 13 },

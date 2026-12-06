@@ -1,0 +1,8 @@
+# Keep the bundled artwork and licenses visible to Git.
+!/.gitignore
+!/fonts/
+!/fonts/*.ttf
+!/fonts/*-OFL.txt
+!/icons/
+!/icons/shelf-icons.json
+!/icons/phosphor-LICENSE.txt

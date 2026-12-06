@@ -47,3 +47,11 @@ docs/*
 !docs/ASSETS-TEMAS.md
 !docs/BETA.md
 !docs/ESTADO-ATUAL.md
+
+# Source and regression checks required to reproduce the app fixes.
+!/src/
+!/src/db/
+!/src/db/reading-rules.ts
+!/tests/
+/tests/*
+!/tests/regressions.cjs
