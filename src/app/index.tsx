@@ -24,7 +24,7 @@ import {
 } from '@/db/books';
 import { getReaderTheme, normalizeReaderThemeKey } from '@/constants/reader-themes';
 import { ThemeSceneHeader } from '@/components/theme-scene-header';
-import { ClockIcon } from '@/components/clock-icon';
+import { LibraryMenu } from '@/components/library-menu';
 import { ReadingIcon } from '@/components/reading-icon';
 import { formatRatingValue, RatingStars } from '@/components/rating-stars';
 import { useReaderProfile } from '@/providers/reader-profile';
@@ -66,25 +66,6 @@ const filterOptions: { key: Filter; label: string }[] = [
   { key: 'concluido', label: 'Lidos' },
 ];
 
-function ShortcutIcon({ kind, color, background, border }: { kind: 'map' | 'clock' | 'shelf'; color: string; background: string; border: string }) {
-  return (
-    <View style={[styles.shortcutIconFrame, { backgroundColor: background, borderColor: border }]}>
-      {kind === 'map' ? (
-        <Svg width={24} height={24} viewBox="0 0 24 24" fill="none">
-          <Path d="M14.106 5.553a2 2 0 0 0 1.788 0l3.659-1.83A1 1 0 0 1 21 4.619v12.764a1 1 0 0 1-.553.894l-4.553 2.277a2 2 0 0 1-1.788 0l-4.212-2.106a2 2 0 0 0-1.788 0l-3.659 1.83A1 1 0 0 1 3 19.381V6.618a1 1 0 0 1 .553-.894l4.553-2.277a2 2 0 0 1 1.788 0Z" stroke={color} strokeWidth={1.8} strokeLinecap="round" strokeLinejoin="round" />
-          <Path d="M15 5.764v15M9 3.236v15" stroke={color} strokeWidth={1.8} strokeLinecap="round" strokeLinejoin="round" />
-        </Svg>
-      ) : null}
-      {kind === 'clock' ? <ClockIcon color={color} /> : null}
-      {kind === 'shelf' ? <ReadingIcon name="book-open-text" color={color} size={24} /> : null}
-    </View>
-  );
-}
-
-function ShortcutArrow({ color, background, border }: { color: string; background: string; border: string }) {
-  return <View style={[styles.arrowFrame, { backgroundColor: background, borderColor: border }]}><Text style={[styles.arrowGlyph, { color }]}>›</Text></View>;
-}
-
 export default function HomeScreen() {
   const database = useSQLiteContext();
   const { width } = useWindowDimensions();
@@ -99,9 +80,6 @@ export default function HomeScreen() {
   const themeKey = normalizeReaderThemeKey(profile.theme_key);
   const theme = getReaderTheme(themeKey);
   const shelfFinish = shelfFinishes[themeKey];
-  const readerName = profile.display_name === 'Pessoa leitora'
-    ? profile.reader_term === 'masculine' ? 'LEITOR' : profile.reader_term === 'feminine' ? 'LEITORA' : 'PESSOA LEITORA'
-    : profile.display_name;
 
   const refreshBooks = useCallback(async (isActive: () => boolean = () => true) => {
     setBooksLoaded(false);
@@ -213,6 +191,7 @@ export default function HomeScreen() {
 
   return (
     <SafeAreaView style={[styles.safeArea, { backgroundColor: theme.background }]} edges={['top']}>
+      <LibraryMenu section="/" />
       <FlatList
         data={[]}
         contentContainerStyle={styles.listContent}
@@ -223,8 +202,6 @@ export default function HomeScreen() {
           <View>
             <ThemeSceneHeader
               themeKey={profile.theme_key}
-              eyebrow={`OLÁ, ${readerName.toLocaleUpperCase('pt-BR')}`}
-              showThemeIcon
               title={<>Entre páginas,{'\n'}<Text style={{ fontFamily: theme.headingAccentFont ?? theme.headingFont }}>um mundo seu.</Text></>}
               subtitle={`${selectedYear === null ? 'Todos os anos' : `Estante ${selectedYear}`} · ${yearBooks.length} ${yearBooks.length === 1 ? 'livro' : 'livros'}`}
               minHeight={208}
@@ -232,11 +209,6 @@ export default function HomeScreen() {
               copyMaxWidth={themeKey === 'flowers' ? '82%' : undefined}
               titleStyle={[styles.homeTitle, themeKey === 'witch' && styles.witchHomeTitle, width < 345 && styles.compactHomeTitle]}
               style={styles.homeScene}
-              accessory={
-                <Pressable onPress={() => router.push('/profile')} style={[styles.headerIcon, { backgroundColor: theme.paper, borderColor: '#FFFFFF' }]} accessibilityRole="button" accessibilityLabel="Abrir perfil">
-                {profile.avatar_uri ? <Image source={{ uri: profile.avatar_uri }} style={styles.headerAvatar} contentFit="cover" cachePolicy="memory-disk" /> : <Text style={[styles.headerIconText, { color: theme.accent }]}>{profile.display_name.trim().charAt(0).toUpperCase() || 'L'}</Text>}
-                </Pressable>
-              }
             />
             <View style={[styles.summary, { backgroundColor: theme.accent }]}>
               <View style={styles.summaryItem}>
@@ -249,23 +221,6 @@ export default function HomeScreen() {
                 <Text style={[styles.summaryLabel, { color: theme.buttonText, opacity: 0.82 }]}>{selectedYear === null ? 'total de livros concluídos' : `${selectedYear} · meta de ${profile.annual_goal}`}</Text>
               </View>
               <ReadingIcon name={theme.icon} color={theme.buttonText} size={30} style={styles.summaryIcon} />
-            </View>
-            <View style={styles.shortcutList}>
-              <Pressable accessibilityRole="button" accessibilityLabel="Abrir estatísticas e mapa de leitura" onPress={() => router.push('/stats')} style={[styles.shortcutCard, { backgroundColor: theme.paper, borderColor: theme.line, borderRadius: theme.cardRadius }]}>
-                <ShortcutIcon kind="map" color={theme.accent} background={theme.soft} border={theme.line} />
-                <View style={styles.statisticsCopy}><Text style={[styles.statisticsTitle, { color: theme.ink }]}>Seu mapa de leitura</Text><Text style={[styles.statisticsSubtitle, { color: theme.muted }]}>Páginas por dia e estatísticas do ano</Text></View>
-                <ShortcutArrow color={theme.accent} background={theme.soft} border={theme.line} />
-              </Pressable>
-              <Pressable accessibilityRole="button" onPress={() => router.push('/in-progress')} style={[styles.shortcutCard, { backgroundColor: theme.paper, borderColor: theme.line, borderRadius: theme.cardRadius }]}>
-                <ShortcutIcon kind="clock" color={theme.accent} background={theme.soft} border={theme.line} />
-                <View style={styles.statisticsCopy}><Text style={[styles.statisticsTitle, { color: theme.ink }]}>Em andamento</Text><Text style={[styles.statisticsSubtitle, { color: theme.muted }]}>Continue de onde você parou</Text></View>
-                <ShortcutArrow color={theme.accent} background={theme.soft} border={theme.line} />
-              </Pressable>
-              <Pressable accessibilityRole="button" onPress={() => router.push('/shelves')} style={[styles.shortcutCard, { backgroundColor: theme.paper, borderColor: theme.line, borderRadius: theme.cardRadius }]}>
-                <ShortcutIcon kind="shelf" color={theme.accent} background={theme.soft} border={theme.line} />
-                <View style={styles.statisticsCopy}><Text style={[styles.statisticsTitle, { color: theme.ink }]}>Suas estantes</Text><Text style={[styles.statisticsSubtitle, { color: theme.muted }]}>Organize os livros em coleções</Text></View>
-                <ShortcutArrow color={theme.accent} background={theme.soft} border={theme.line} />
-              </Pressable>
             </View>
             <View style={[styles.libraryPanel, { backgroundColor: theme.paper, borderColor: theme.line, borderRadius: theme.cardRadius }]}>
               <View style={styles.sectionHeading}>
@@ -386,27 +341,16 @@ const styles = StyleSheet.create({
   safeArea: { flex: 1 },
   loadingScreen: { flex: 1, backgroundColor: '#171717', alignItems: 'center', justifyContent: 'center' },
   listContent: { paddingHorizontal: 22, paddingBottom: 38 },
-  homeScene: { marginTop: 12, marginBottom: 20 },
+  homeScene: { marginBottom: 16 },
   homeTitle: { fontSize: 31, lineHeight: 37 },
   witchHomeTitle: { fontSize: 28, lineHeight: 35 },
   compactHomeTitle: { fontSize: 25, lineHeight: 31 },
-  headerIcon: { width: 48, height: 48, borderRadius: 24, alignItems: 'center', justifyContent: 'center', marginTop: 8, overflow: 'hidden', borderWidth: 1 },
-  headerIconText: { fontSize: 19, fontWeight: '700' },
-  headerAvatar: { width: 48, height: 48, borderRadius: 24 },
-  summary: { backgroundColor: palette.green, borderRadius: 18, paddingVertical: 18, paddingHorizontal: 21, flexDirection: 'row', alignItems: 'center', marginBottom: 30 },
-  summaryItem: { minWidth: 90 },
+  summary: { backgroundColor: palette.green, borderRadius: 18, paddingVertical: 18, paddingHorizontal: 21, flexDirection: 'row', alignItems: 'center', marginBottom: 16 },
+  summaryItem: { flex: 1 },
   summaryNumber: { color: '#FFFDF6', fontSize: 25, fontWeight: '700' },
   summaryLabel: { color: '#DCE5D8', fontSize: 12, marginTop: 2 },
   summaryDivider: { width: 1, height: 37, backgroundColor: '#82927D', marginHorizontal: 18 },
   summaryIcon: { marginLeft: 'auto' },
-  shortcutList: { gap: 10, marginBottom: 25 },
-  shortcutCard: { minHeight: 76, borderWidth: 1, paddingHorizontal: 13, paddingVertical: 10, flexDirection: 'row', alignItems: 'center', gap: 12 },
-  shortcutIconFrame: { width: 44, height: 44, borderRadius: 14, borderWidth: 1, alignItems: 'center', justifyContent: 'center' },
-  arrowFrame: { width: 28, height: 28, borderRadius: 14, borderWidth: 1, alignItems: 'center', justifyContent: 'center' },
-  arrowGlyph: { fontSize: 21, lineHeight: 24, marginTop: -1 },
-  statisticsCopy: { flex: 1, gap: 4 },
-  statisticsTitle: { fontSize: 12, fontWeight: '700' },
-  statisticsSubtitle: { fontSize: 11, lineHeight: 15 },
   libraryPanel: { padding: 12, borderWidth: 1, gap: 12 },
   sectionHeading: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', gap: 10 },
   sectionCopy: { flex: 1, gap: 1, paddingLeft: 2 },

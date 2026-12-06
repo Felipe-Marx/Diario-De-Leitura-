@@ -18,7 +18,7 @@ const floralShade = '#3D2333';
 
 type ThemeSceneHeaderProps = {
   themeKey: string | null | undefined;
-  eyebrow: string;
+  eyebrow?: string;
   showThemeIcon?: boolean;
   title: ReactNode;
   subtitle?: string;
@@ -85,10 +85,12 @@ export function ThemeSceneHeader({
         ) : null}
       </View>
       <View style={[styles.copy, { maxWidth: copyMaxWidth ?? (key === 'flowers' ? '57%' : accessory ? '82%' : '100%') }]}>
-        <View style={styles.eyebrowRow}>
-          <Text style={[styles.eyebrow, { color: scene.eyebrow }]} numberOfLines={2}>{eyebrow}</Text>
-          {showThemeIcon ? <ReadingIcon name={theme.icon} color={scene.eyebrow} size={14} /> : null}
-        </View>
+        {eyebrow || showThemeIcon ? (
+          <View style={styles.eyebrowRow}>
+            {eyebrow ? <Text style={[styles.eyebrow, { color: scene.eyebrow }]} numberOfLines={2}>{eyebrow}</Text> : null}
+            {showThemeIcon ? <ReadingIcon name={theme.icon} color={scene.eyebrow} size={14} /> : null}
+          </View>
+        ) : null}
         <Text
           style={[styles.title, { color: scene.title, fontFamily: theme.headingFont }, titleStyle]}
           numberOfLines={titleNumberOfLines}

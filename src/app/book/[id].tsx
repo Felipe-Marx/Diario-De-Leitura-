@@ -38,6 +38,11 @@ export default function BookNotesScreen() {
 
   useFocusEffect(useCallback(() => { void loadData(); }, [loadData]));
 
+  function returnToLibrary() {
+    if (router.canGoBack()) router.back();
+    else router.replace('/');
+  }
+
   async function handleSave() {
     const trimmedText = noteText.trim();
     const page = parsePageCount(pageNumber);
@@ -68,7 +73,7 @@ export default function BookNotesScreen() {
     if (!book) return;
     Alert.alert('Remover livro?', `“${book.title}” será retirado da biblioteca. Suas anotações, vínculos com estantes e páginas do histórico de leitura também serão apagados.`, [
       { text: 'Cancelar', style: 'cancel' },
-      { text: 'Remover', style: 'destructive', onPress: async () => { await deleteBook(database, book.id); router.back(); } },
+      { text: 'Remover', style: 'destructive', onPress: async () => { await deleteBook(database, book.id); returnToLibrary(); } },
     ]);
   }
 
@@ -121,7 +126,7 @@ export default function BookNotesScreen() {
   return (
     <SafeAreaView style={[styles.safeArea, { backgroundColor: theme.background }]} edges={['top']}>
       <ScrollView contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
-        <Pressable onPress={() => router.back()}><Text style={[styles.back, { color: theme.accent }]}>‹ Voltar à estante</Text></Pressable>
+        <Pressable onPress={returnToLibrary} accessibilityRole="button"><Text style={[styles.back, { color: theme.accent }]}>‹ Voltar à estante</Text></Pressable>
         <ThemeSceneHeader
           themeKey={profile.theme_key}
           eyebrow="CADERNO DE LEITURA"

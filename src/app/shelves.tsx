@@ -8,7 +8,9 @@ import * as ImagePicker from 'expo-image-picker';
 
 import { deleteReadingShelf, getBooks, getBooksInShelf, getReadingShelves, saveReadingShelf, type Book, type ReadingShelf, type ReadingShelfCard } from '@/db/books';
 import { getReaderTheme } from '@/constants/reader-themes';
+import { useDraftExit } from '@/components/draft-exit';
 import { ReadingIcon, isReadingIconName, readingIconOptions } from '@/components/reading-icon';
+import { LibraryMenu } from '@/components/library-menu';
 import { ThemeSceneHeader } from '@/components/theme-scene-header';
 import { useReaderProfile } from '@/providers/reader-profile';
 import { discardNewImage, saveImagePermanently } from '@/services/local-images';
@@ -93,6 +95,15 @@ export default function ShelvesScreen() {
   const saveBusy = useRef(false);
   const visibleIcon = resolveShelfIcon(icon);
   const coverLabel = iconUri ? 'Foto personalizada' : shelfIconLabels.get(visibleIcon) ?? 'Símbolo salvo';
+  const dirty = mode === 'edit' && (
+    name !== (selectedShelf?.name ?? '')
+    || color !== (selectedShelf?.color ?? colors[0])
+    || icon !== (selectedShelf?.icon ?? defaultShelfIcon)
+    || iconUri !== (selectedShelf?.icon_uri ?? null)
+    || selectedBooks.length !== shelfBooks.length
+    || selectedBooks.some((id, index) => id !== shelfBooks[index]?.id)
+  );
+  const { requestExit, dialog: draftExitDialog } = useDraftExit({ dirty, busy: saving, discard: cancelEditor, theme });
 
   const refresh = useCallback(async () => {
     const request = requestId.current;
@@ -142,6 +153,7 @@ export default function ShelvesScreen() {
     requestId.current += 1;
     selectedId.current = null;
     setSelectedShelf(null);
+    setShelfBooks([]);
     setName('');
     setColor(colors[0]);
     setIcon(defaultShelfIcon);
@@ -167,27 +179,26 @@ export default function ShelvesScreen() {
     saveBusy.current = true;
     setSaving(true);
     let storedIcon: string | null = null;
-    let savedId: number;
+    let savedId: number | undefined;
     try {
       if (iconUri && iconUri !== selectedShelf?.icon_uri) storedIcon = await saveImagePermanently(iconUri, 'shelf-icon');
       savedId = await saveReadingShelf(database, selectedShelf?.id ?? null, trimmedName, color, icon, storedIcon ?? iconUri, selectedBooks);
-    } catch (error) {
-      discardNewImage(storedIcon);
-      Alert.alert('Não foi possível salvar', error instanceof Error ? error.message : 'Tente novamente.');
-      return;
-    } finally {
-      saveBusy.current = false;
-      setSaving(false);
-    }
-    try {
       const nextShelves = await getReadingShelves(database);
       const savedShelf = nextShelves.find((shelf) => shelf.id === savedId);
       setShelves(nextShelves);
       resetEditor();
       if (savedShelf) await openShelf(savedShelf);
-    } catch {
-      resetEditor();
-      Alert.alert('Estante salva', 'Não foi possível atualizar a lista. Reabra Estantes para conferir.');
+    } catch (error) {
+      if (savedId === undefined) {
+        discardNewImage(storedIcon);
+        Alert.alert('Não foi possível salvar', error instanceof Error ? error.message : 'Tente novamente.');
+      } else {
+        resetEditor();
+        Alert.alert('Estante salva', 'Não foi possível atualizar a lista. Reabra Estantes para conferir.');
+      }
+    } finally {
+      saveBusy.current = false;
+      setSaving(false);
     }
   }
 
@@ -234,16 +245,17 @@ export default function ShelvesScreen() {
 
   return (
     <SafeAreaView style={[styles.safe, { backgroundColor: theme.background }]} edges={['top']}>
+      {mode === 'list' ? <LibraryMenu section="/shelves" /> : null}
+      {draftExitDialog}
       <ScrollView contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
-        <View style={styles.top}>
-          <Pressable onPress={() => {
-            if (saveBusy.current) return;
-            if (mode === 'edit') cancelEditor();
-            else if (mode === 'detail') resetEditor();
-            else if (router.canGoBack()) router.back();
-            else router.replace('/');
-          }} accessibilityRole="button"><Text style={[styles.back, { color: theme.accent }]}>‹ {mode === 'list' ? 'Voltar' : 'Estantes'}</Text></Pressable>
-        </View>
+        {mode !== 'list' ? (
+          <View style={styles.top}>
+            <Pressable onPress={() => {
+              if (mode === 'edit') requestExit(cancelEditor);
+              else resetEditor();
+            }} accessibilityRole="button"><Text style={[styles.back, { color: theme.accent }]}>‹ Estantes</Text></Pressable>
+          </View>
+        ) : null}
         <ThemeSceneHeader
           themeKey={profile?.theme_key}
           eyebrow="SUA BIBLIOTECA"
@@ -313,7 +325,7 @@ export default function ShelvesScreen() {
             })}
             <View style={styles.actions}>
               {selectedShelf && <Pressable onPress={() => confirmDelete(selectedShelf)} style={styles.deleteButton}><Text style={{ color: '#A84F48', fontWeight: '700' }}>Excluir</Text></Pressable>}
-              <Pressable onPress={cancelEditor} style={styles.cancelButton}><Text style={{ color: theme.muted }}>Cancelar</Text></Pressable>
+              <Pressable onPress={() => requestExit(cancelEditor)} style={styles.cancelButton}><Text style={{ color: theme.muted }}>Cancelar</Text></Pressable>
               <Pressable disabled={saving} onPress={() => void saveShelf()} style={[styles.saveButton, { backgroundColor: color }]}><Text style={styles.saveText}>{saving ? 'Salvando…' : selectedShelf ? 'Salvar alterações' : 'Criar estante'}</Text></Pressable>
             </View>
           </View>

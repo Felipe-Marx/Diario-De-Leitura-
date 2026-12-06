@@ -16,13 +16,15 @@ import { useSQLiteContext } from 'expo-sqlite';
 import * as ImagePicker from 'expo-image-picker';
 import * as DocumentPicker from 'expo-document-picker';
 import * as Sharing from 'expo-sharing';
+import { useDraftExit } from '@/components/draft-exit';
+import { LibraryMenu } from '@/components/library-menu';
 
 import { saveReaderProfile, type ReaderProfile } from '@/db/books';
 import { getReaderTheme, readerThemes, normalizeReaderThemeKey, type ReaderThemeKey } from '@/constants/reader-themes';
 import { readerThemeArtwork } from '@/constants/reader-theme-artwork';
 import { ThemeSceneHeader } from '@/components/theme-scene-header';
 import { ReadingIcon } from '@/components/reading-icon';
-import { createBackupFile, readBackupFile, restoreBackupFile, saveImagePermanently } from '@/services/local-images';
+import { createBackupFile, discardNewImage, readBackupFile, restoreBackupFile, saveImagePermanently } from '@/services/local-images';
 import { useReaderProfile } from '@/providers/reader-profile';
 
 const defaultProfile: ReaderProfile = {
@@ -47,19 +49,21 @@ export default function ProfileScreen() {
   const [saving, setSaving] = useState(false);
   const [backupBusy, setBackupBusy] = useState(false);
   const theme = getReaderTheme(profile.theme_key);
+  const dirty = profileDraft !== null && cachedProfile !== null && (
+    profileDraft.display_name !== cachedProfile.display_name
+    || profileDraft.avatar_uri !== cachedProfile.avatar_uri
+    || profileDraft.theme_key !== cachedProfile.theme_key
+    || profileDraft.annual_goal !== cachedProfile.annual_goal
+    || profileDraft.reader_term !== cachedProfile.reader_term
+  );
+  const busy = saving || backupBusy;
+  const { dialog: draftExitDialog } = useDraftExit({ dirty, busy, discard: () => setProfileDraft(null), theme });
 
   function updateProfile(update: (current: ReaderProfile) => ReaderProfile) {
     setProfileDraft((current) => update(current ?? cachedProfile ?? defaultProfile));
   }
 
-  async function persistProfile(nextProfile: ReaderProfile) {
-    setProfileDraft(nextProfile);
-    await saveReaderProfile(database, nextProfile);
-    setCachedProfile(nextProfile);
-  }
-
   async function handlePickAvatar() {
-    setSaving(true);
     try {
       const result = await ImagePicker.launchImageLibraryAsync({
         mediaTypes: ['images'],
@@ -68,22 +72,35 @@ export default function ProfileScreen() {
         quality: 0.9,
       });
       if (result.canceled || !result.assets[0]) return;
-      const avatarUri = await saveImagePermanently(result.assets[0].uri, 'reader-avatar');
-      await persistProfile({ ...profile, avatar_uri: avatarUri });
+      const avatarUri = result.assets[0].uri;
+      updateProfile((current) => ({ ...current, avatar_uri: avatarUri }));
     } catch {
-      Alert.alert('Não foi possível salvar a foto', 'Tente escolher outra imagem.');
-    } finally {
-      setSaving(false);
+      Alert.alert('Não foi possível escolher a foto', 'Tente escolher outra imagem.');
     }
   }
 
   async function handleSaveProfile() {
+    if (busy) return;
     setSaving(true);
+    let storedAvatar: string | null = null;
     try {
       const goal = Math.max(1, Number.parseInt(String(profile.annual_goal), 10) || 1);
-      await persistProfile({ ...profile, display_name: profile.display_name.trim() || 'Pessoa leitora', annual_goal: goal });
+      if (profile.avatar_uri && profile.avatar_uri !== cachedProfile?.avatar_uri) {
+        storedAvatar = await saveImagePermanently(profile.avatar_uri, 'reader-avatar');
+      }
+      const nextProfile = {
+        ...profile,
+        display_name: profile.display_name.trim() || 'Pessoa leitora',
+        annual_goal: goal,
+        avatar_uri: storedAvatar ?? profile.avatar_uri,
+      };
+      await saveReaderProfile(database, nextProfile);
+      storedAvatar = null;
+      setCachedProfile(nextProfile);
+      setProfileDraft(null);
       Alert.alert('Perfil atualizado', 'Suas escolhas foram salvas neste aparelho.');
     } catch {
+      discardNewImage(storedAvatar);
       Alert.alert('Não foi possível salvar', 'Tente novamente em instantes.');
     } finally {
       setSaving(false);
@@ -158,8 +175,9 @@ export default function ProfileScreen() {
 
   return (
     <SafeAreaView style={[styles.safeArea, { backgroundColor: theme.background }]} edges={['top']}>
+      <LibraryMenu section="/profile" />
+      {draftExitDialog}
       <ScrollView contentContainerStyle={styles.content}>
-        <Pressable onPress={() => router.back()} style={styles.backButton}><Text style={[styles.backText, { color: theme.accent }]}>‹  Minha estante</Text></Pressable>
         <ThemeSceneHeader
           themeKey={profile.theme_key}
           eyebrow="SEU ESPAÇO, DO SEU JEITO"
@@ -170,7 +188,7 @@ export default function ProfileScreen() {
         />
 
         <View style={[styles.avatarSection, { backgroundColor: theme.paper, borderColor: theme.line, borderRadius: theme.cardRadius }]}>
-          <Pressable onPress={() => void handlePickAvatar()} style={[styles.avatar, { backgroundColor: theme.soft, borderColor: theme.line }]} accessibilityRole="button" accessibilityLabel="Escolher foto de perfil">
+          <Pressable disabled={busy} onPress={() => void handlePickAvatar()} style={[styles.avatar, { backgroundColor: theme.soft, borderColor: theme.line }]} accessibilityRole="button" accessibilityLabel="Escolher foto de perfil">
             {profile.avatar_uri ? <Image source={{ uri: profile.avatar_uri }} style={styles.avatarImage} contentFit="cover" cachePolicy="memory-disk" /> : <Text style={[styles.avatarInitial, { color: theme.accent }]}>{profile.display_name.trim().charAt(0).toUpperCase() || 'L'}</Text>}
             <View style={[styles.avatarBadge, { backgroundColor: theme.accent, borderColor: theme.paper }]}><Text style={[styles.avatarBadgeText, { color: theme.buttonText }]}>＋</Text></View>
           </Pressable>
@@ -186,6 +204,7 @@ export default function ProfileScreen() {
               return (
                 <Pressable
                   key={option.value}
+                  disabled={busy}
                   onPress={() => updateProfile((current) => ({ ...current, reader_term: option.value }))}
                   accessibilityRole="radio"
                   accessibilityLabel={option.label}
@@ -202,6 +221,7 @@ export default function ProfileScreen() {
         <View style={styles.section}>
           <Text style={[styles.sectionTitle, { color: theme.ink, fontFamily: theme.headingFont }]}>Qual nome ou apelido você prefere?</Text>
           <TextInput
+            editable={!busy}
             value={profile.display_name}
             onChangeText={(display_name) => updateProfile((current) => ({ ...current, display_name }))}
             accessibilityLabel="Nome ou apelido"
@@ -222,6 +242,7 @@ export default function ProfileScreen() {
               return (
                 <Pressable
                   key={themeKey}
+                  disabled={busy}
                   onPress={() => updateProfile((current) => ({ ...current, theme_key: themeKey }))}
                   accessibilityRole="button"
                   accessibilityLabel={`Tema ${option.label}`}
@@ -256,6 +277,7 @@ export default function ProfileScreen() {
           <View style={styles.goalRow}>
             <Text style={[styles.goalText, { color: theme.muted }]}>Quero ler</Text>
             <TextInput
+              editable={!busy}
               value={String(profile.annual_goal)}
               onChangeText={(value) => updateProfile((current) => ({ ...current, annual_goal: Number.parseInt(value, 10) || 0 }))}
               accessibilityLabel="Meta anual de livros"
@@ -291,8 +313,6 @@ const styles = StyleSheet.create({
   loadingScreen: { flex: 1, backgroundColor: '#171717', alignItems: 'center', justifyContent: 'center' },
   safeArea: { flex: 1 },
   content: { paddingHorizontal: 23, paddingBottom: 36 },
-  backButton: { paddingVertical: 13, alignSelf: 'flex-start' },
-  backText: { fontSize: 12, fontWeight: '700' },
   profileScene: { marginBottom: 16 },
   avatarSection: { alignItems: 'center', paddingVertical: 24, borderWidth: 1, marginTop: 16 },
   avatar: { width: 104, height: 104, borderRadius: 52, alignItems: 'center', justifyContent: 'center', borderWidth: 1 },

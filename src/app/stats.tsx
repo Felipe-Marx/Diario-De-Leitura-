@@ -1,11 +1,12 @@
 import { memo, useCallback, useMemo, useRef, useState } from 'react';
 import { ActivityIndicator, FlatList, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
-import { router, useFocusEffect } from 'expo-router';
+import { useFocusEffect } from 'expo-router';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useSQLiteContext } from 'expo-sqlite';
 
 import { getCompletedBookCountByYear, getReadingActivityByYear, type ReadingActivity } from '@/db/books';
 import { localDateKey } from '@/db/reading-rules';
+import { LibraryMenu } from '@/components/library-menu';
 import { getReaderTheme } from '@/constants/reader-themes';
 import { ThemeSceneHeader } from '@/components/theme-scene-header';
 import { useReaderProfile } from '@/providers/reader-profile';
@@ -103,10 +104,8 @@ export default function StatisticsScreen() {
 
   return (
     <SafeAreaView style={[styles.safeArea, { backgroundColor: theme.background }]} edges={['top']}>
+      <LibraryMenu section="/stats" />
       <ScrollView contentContainerStyle={styles.content}>
-        <Pressable onPress={() => router.back()} accessibilityRole="button" style={styles.backButton}>
-          <Text style={[styles.backText, { color: theme.accent }]}>‹  Minha estante</Text>
-        </Pressable>
         <ThemeSceneHeader
           themeKey={profile.theme_key}
           eyebrow="SEU CAMINHO DE LEITURA"
@@ -301,8 +300,6 @@ const styles = StyleSheet.create({
   safeArea: { flex: 1 },
   loadingScreen: { flex: 1, backgroundColor: '#171717', alignItems: 'center', justifyContent: 'center' },
   content: { paddingHorizontal: 22, paddingTop: 8, paddingBottom: 38 },
-  backButton: { paddingVertical: 11, alignSelf: 'flex-start' },
-  backText: { fontSize: 12, fontWeight: '700' },
   sceneHeader: { marginTop: 4, marginBottom: 18 },
   yearSelector: { minHeight: 48, borderWidth: 1, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginTop: 19, paddingHorizontal: 15 },
   yearArrow: { width: 44, height: 44, alignItems: 'center', justifyContent: 'center' },

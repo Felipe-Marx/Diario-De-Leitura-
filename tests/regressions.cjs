@@ -332,3 +332,47 @@ test('exportar usa apenas o perfil persistido, sem salvar o rascunho', async () 
   await run();
   assert.deepEqual(seen, ['temp://export']);
 });
+
+test('escolher a foto do perfil altera apenas o rascunho', async () => {
+  let draft = { display_name: 'Nome fictício', annual_goal: 24, avatar_uri: null };
+  const pick = screenHandler('app/profile.tsx', '  async function handlePickAvatar(', '  async function handleSaveProfile(', 'handlePickAvatar', {
+    ImagePicker: { launchImageLibraryAsync: async () => ({ canceled: false, assets: [{ uri: 'temp://avatar' }] }) },
+    updateProfile: (update) => { draft = update(draft); },
+    saveImagePermanently: () => assert.fail('A foto não pode ser copiada antes de salvar'),
+    saveReaderProfile: () => assert.fail('O perfil não pode ser gravado antes de salvar'),
+    Alert: { alert: assert.fail },
+  });
+  await pick();
+  assert.deepEqual(draft, { display_name: 'Nome fictício', annual_goal: 24, avatar_uri: 'temp://avatar' });
+});
+
+test('salvar perfil grava a foto definitiva e preserva o rascunho se o banco falhar', async () => {
+  const draft = { display_name: ' Pessoa fictícia ', annual_goal: 24, avatar_uri: 'temp://avatar' };
+  const saved = [];
+  const discarded = [];
+  let cleared = false;
+  let shouldFail = true;
+  const save = screenHandler('app/profile.tsx', '  async function handleSaveProfile(', '  async function handleExportBackup(', 'handleSaveProfile', {
+    busy: false, profile: draft, cachedProfile: { avatar_uri: null }, database: {},
+    setSaving: () => {},
+    saveImagePermanently: async (uri) => {
+      assert.equal(uri, draft.avatar_uri);
+      return 'file://documents/reader-avatar.jpg';
+    },
+    saveReaderProfile: async () => { if (shouldFail) throw new Error('falha fictícia'); },
+    discardNewImage: (uri) => discarded.push(uri),
+    setCachedProfile: (profile) => saved.push(profile),
+    setProfileDraft: (profile) => { cleared = profile === null; },
+    Alert: { alert: () => {} },
+  });
+  await save();
+  assert.equal(cleared, false);
+  assert.deepEqual(saved, []);
+  assert.deepEqual(discarded, ['file://documents/reader-avatar.jpg']);
+
+  shouldFail = false;
+  await save();
+  assert.equal(cleared, true);
+  assert.deepEqual(saved, [{ ...draft, display_name: 'Pessoa fictícia', avatar_uri: 'file://documents/reader-avatar.jpg' }]);
+  assert.equal(discarded.length, 1);
+});

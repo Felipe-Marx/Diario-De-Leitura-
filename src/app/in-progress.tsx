@@ -7,6 +7,7 @@ import { useSQLiteContext } from 'expo-sqlite';
 
 import { advancePage, getBooks, type Book } from '@/db/books';
 import { getReaderTheme } from '@/constants/reader-themes';
+import { LibraryMenu } from '@/components/library-menu';
 import { ThemeSceneHeader } from '@/components/theme-scene-header';
 import { ClockIcon } from '@/components/clock-icon';
 import { ReadingIcon } from '@/components/reading-icon';
@@ -42,6 +43,7 @@ export default function InProgressScreen() {
 
   return (
     <SafeAreaView style={[styles.safe, { backgroundColor: theme.background }]} edges={['top']}>
+      <LibraryMenu section="/in-progress" />
       <FlatList
         data={books}
         keyExtractor={(book) => String(book.id)}
@@ -50,9 +52,6 @@ export default function InProgressScreen() {
         windowSize={7}
         ListHeaderComponent={
           <View>
-            <Pressable onPress={() => router.back()} accessibilityRole="button">
-              <Text style={[styles.back, { color: theme.accent }]}>‹ Biblioteca</Text>
-            </Pressable>
             <ThemeSceneHeader
               themeKey={profile?.theme_key}
               eyebrow="SUA LEITURA AGORA"
@@ -84,7 +83,6 @@ export default function InProgressScreen() {
 
 const styles = StyleSheet.create({
   safe: { flex: 1 }, content: { paddingHorizontal: 22, paddingBottom: 32 },
-  back: { fontSize: 13, fontWeight: '700', marginBottom: 14, marginTop: 12 },
   sceneHeader: { marginBottom: 22 },
   clockAccessory: { width: 36, height: 36, borderRadius: 18, alignItems: 'center', justifyContent: 'center' },
   subtitle: { fontSize: 12, marginTop: 6 },
